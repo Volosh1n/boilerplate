@@ -16,10 +16,11 @@ name = original.parameterize(preserve_case: true).underscore
 const = name.gsub(/\W/, '_').squeeze('_').camelize
 title = name.titleize
 
-abort "Invalid application name #{original}." if name.empty?
-abort "Invalid application name #{original}. Please give a name which does not start with numbers." if const.match?(/\A\d/)
-abort "Invalid application name #{original}. Reserved names: #{RESERVED_NAMES.join(', ')}." if RESERVED_NAMES.include?(name)
-abort "Invalid application name #{original}, constant #{const} is already in use." if Object.const_defined?(const)
+invalid = "Invalid application name #{original}."
+abort invalid if name.empty?
+abort "#{invalid} Please give a name which does not start with numbers." if const.match?(/\A\d/)
+abort "#{invalid} Reserved names: #{RESERVED_NAMES.join(', ')}." if RESERVED_NAMES.include?(name)
+abort "#{invalid} Constant #{const} is already in use." if Object.const_defined?(const)
 abort "The app is already named #{TEMPLATE_NAME}." if name == TEMPLATE_NAME
 
 template_const = TEMPLATE_NAME.camelize
