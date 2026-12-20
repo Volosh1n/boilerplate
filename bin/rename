@@ -1,16 +1,87 @@
 #!/usr/bin/env ruby
 # Renames an app created from this template, the same way `rails new <name>` names it:
-#   bin/rename my_app   # => module MyApp, databases my_app_*, title "My App"
+#   bin/rename my_app         # => module MyApp, databases my_app_*, title "My App"
+#   bin/rename my_app --api   # the same, then sets the app up as API-only, the way `rails new my_app --api` does
 # Run it once, before bin/setup, then delete this file.
 require_relative '../config/boot'
 require 'active_support'
 require 'active_support/core_ext/string'
+require 'fileutils'
 
 TEMPLATE_NAME = 'boilerplate'.freeze
 RESERVED_NAMES = %w[application destroy plugin runner test].freeze
+USAGE = 'Usage: bin/rename my_app [--api]'.freeze
 
+# Files that `rails new --api` does not create.
+API_REMOVED = %w[
+  app/assets
+  app/helpers
+  app/javascript
+  app/views/layouts/application.html.erb
+  app/views/pwa
+  bin/importmap
+  config/importmap.rb
+  config/initializers/assets.rb
+  config/initializers/content_security_policy.rb
+  public/400.html
+  public/404.html
+  public/406-unsupported-browser.html
+  public/422.html
+  public/500.html
+  public/icon.png
+  public/icon.svg
+  vendor/javascript
+].freeze
+
+BROWSER_ONLY_CONTROLLER_CODE = <<-RUBY.freeze
+  # Only allow modern browsers supporting webp images, web push, badges, import maps, CSS nesting, and CSS :has.
+  allow_browser versions: :modern
+
+  # Changes to the importmap will invalidate the etag for HTML responses
+  stale_when_importmap_changes
+RUBY
+
+PWA_ROUTES = <<-RUBY.freeze
+  # Render dynamic PWA files from app/views/pwa/* (remember to link manifest in application.html.erb)
+  # get "manifest" => "rails/pwa#manifest", as: :pwa_manifest
+  # get "service-worker" => "rails/pwa#service_worker", as: :pwa_service_worker
+
+RUBY
+
+API_ONLY_CONFIG = <<-RUBY.freeze
+
+    # Only loads a smaller set of middleware suitable for API only apps.
+    # Middleware like session, flash, cookies can be added back manually.
+    # Skip views, helpers and assets when generating a new resource.
+    config.api_only = true
+RUBY
+
+# Same as config/initializers/cors.rb from `rails new --api`.
+CORS_INITIALIZER = <<~RUBY.freeze
+  # Be sure to restart your server when you modify this file.
+
+  # Avoid CORS issues when API is called from the frontend app.
+  # Handle Cross-Origin Resource Sharing (CORS) in order to accept cross-origin Ajax requests.
+
+  # Read more: https://github.com/cyu/rack-cors
+
+  # Rails.application.config.middleware.insert_before 0, Rack::Cors do
+  #   allow do
+  #     origins "example.com"
+  #
+  #     resource "*",
+  #       headers: :any,
+  #       methods: [:get, :post, :put, :patch, :delete, :options, :head]
+  #   end
+  # end
+RUBY
+
+# A job in .github/workflows/ci.yml, with the blank line above it.
+def ci_job(name) = /^\n?  #{name}:\n(?:    .*\n|\n(?=    ))*/
+
+api = !ARGV.delete('--api').nil?
 original = ARGV.first.to_s.strip
-abort 'Usage: bin/rename my_app' if original.empty?
+abort USAGE if ARGV.size != 1 || original.empty? || original.start_with?('-')
 
 name = original.parameterize(preserve_case: true).underscore
 const = name.gsub(/\W/, '_').squeeze('_').camelize
@@ -29,17 +100,74 @@ replacements = {
   'config/application.rb' => { "module #{template_const}" => "module #{const}" },
   'config/database.yml' => { TEMPLATE_NAME.upcase => name.upcase, TEMPLATE_NAME => name },
   'app/views/layouts/application.html.erb' => { template_const => title },
-  'app/views/pwa/manifest.json.erb' => { template_const => const }
+  'app/views/pwa/manifest.json.erb' => { template_const => const },
+  # The rename job tests this script, which the new app will not have.
+  '.github/workflows/ci.yml' => { ci_job('rename') => '' }
 }
 
+api_replacements = {
+  'Gemfile' => {
+    "gem 'importmap-rails'\n" => '',
+    "gem 'propshaft'\n" => '',
+    "gem 'stimulus-rails'\n" => '',
+    "gem 'turbo-rails'\n" => '',
+    "  gem 'web-console'\n" => '',
+    "gem 'rails'" => "# gem 'rack-cors' # uncomment together with config/initializers/cors.rb\ngem 'rails'"
+  },
+  'config/application.rb' => {
+    "require 'action_text/engine'" => "# require 'action_text/engine'",
+    "\n  end\nend" => "\n#{API_ONLY_CONFIG}  end\nend"
+  },
+  'app/controllers/application_controller.rb' => {
+    'ActionController::Base' => 'ActionController::API',
+    BROWSER_ONLY_CONTROLLER_CODE => ''
+  },
+  'config/environments/development.rb' => {
+    "    config.action_controller.perform_caching = true\n" => '',
+    "    config.action_controller.enable_fragment_cache_logging = true\n" => '',
+    "  # Suppress logger output for asset requests.\n  config.assets.quiet = true\n\n" => ''
+  },
+  'config/environments/production.rb' => {
+    "  # Turn on fragment caching in view templates.\n  config.action_controller.perform_caching = true\n\n" => ''
+  },
+  'config/routes.rb' => { PWA_ROUTES => '' },
+  '.gitignore' => { "/public/assets\n\n" => '' },
+  '.github/workflows/ci.yml' => { ci_job('scan_js') => '' },
+  '.github/dependabot.yml' => {
+    %(          - "importmap-rails"\n) => '',
+    %(          - "propshaft"\n) => '',
+    %(          - "stimulus-rails"\n) => '',
+    %(          - "turbo-rails"\n) => ''
+  },
+  'README.md' => {
+    ', importmap audit)' => ')',
+    "Frontend: Importmap, Propshaft, Turbo, Stimulus.\n" =>
+      "API only (`config.api_only = true`). CORS: uncomment `rack-cors` in Gemfile and `config/initializers/cors.rb`.\n"
+  }
+}
+
+removed = api ? API_REMOVED : []
+created = api ? { 'config/initializers/cors.rb' => CORS_INITIALIZER } : {}
+replacements = replacements.merge(api_replacements) { |_path, ours, theirs| ours.merge(theirs) } if api
+replacements = replacements.reject do |path, _pairs|
+  removed.any? { |gone| path == gone || path.start_with?("#{gone}/") }
+end
+
 root = File.expand_path('..', __dir__)
+
+removed.each do |path|
+  abort "#{path} does not exist. Has the app been renamed already?" unless File.exist?(File.join(root, path))
+end
+created.each_key do |path|
+  abort "#{path} already exists. Has the app been renamed already?" if File.exist?(File.join(root, path))
+end
 
 updated = replacements.to_h do |path, pairs|
   content = File.read(File.join(root, path))
   pairs.each_key do |from|
-    abort "#{path} does not contain \"#{from}\". Has the app been renamed already?" unless content.include?(from)
+    abort "#{path} does not contain #{from.inspect}. Has the app been renamed already?" unless content[from]
   end
-  [path, pairs.reduce(content) { |text, (from, to)| text.gsub(from, to) }]
+  [path, pairs.reduce(content) { |text, (from, to)| text.gsub(from) { to } }]
 end
 
 updated.each do |path, content|
@@ -47,9 +175,27 @@ updated.each do |path, content|
   puts "  updated  #{path}"
 end
 
-puts <<~DONE
+removed.each do |path|
+  FileUtils.rm_r(File.join(root, path))
+  puts "  removed  #{path}"
+end
 
-  Renamed to #{const} (databases: #{name}_*, title: "#{title}").
+created.each do |path, content|
+  File.write(File.join(root, path), content)
+  puts "  created  #{path}"
+end
+
+if api
+  puts "\nRemoving frontend gems from Gemfile.lock..."
+  Bundler.with_original_env { system('bundle', 'install', '--quiet', chdir: root) } ||
+    abort('bundle install failed. Fix the error above, then run bundle install again.')
+end
+
+details = ["databases: #{name}_*"]
+details << %(title: "#{title}") unless api
+puts "\nRenamed to #{const} (#{details.join(', ')})."
+puts 'API-only mode is on. For CORS, uncomment rack-cors in Gemfile and config/initializers/cors.rb.' if api
+puts <<~DONE
   Next: bin/rails credentials:edit (only needed for production), bin/setup.
   You can delete bin/rename now.
 DONE

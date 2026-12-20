@@ -92,3 +92,38 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432
         run: bin/rails db:test:prepare && bundle exec rspec
+
+  rename:
+    # Checks that an app made from this template works in both modes. bin/rename removes this job from the new app.
+    name: rename (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ monolith, api ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+
+      - name: Rename the app
+        # bin/rename --api edits the Gemfile, which Bundler's deployment mode does not allow.
+        run: |
+          bundle config set --local deployment false
+          bin/rename demo_app ${{ matrix.mode == 'api' && '--api' || '' }}
+
+      - name: Check that the app loads in every environment
+        env:
+          SECRET_KEY_BASE_DUMMY: 1
+        run: |
+          for env in development test production; do
+            RAILS_ENV=$env bin/rails zeitwerk:check
+          done
+
+      - name: Lint code for consistent style
+        run: bundle exec rubocop

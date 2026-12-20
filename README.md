@@ -16,6 +16,9 @@ Ruby 4.0.10
 
 1. `bundle install`
 2. `bin/rename my_app` — renames the app module, database names, page title and PWA manifest. Delete `bin/rename` afterwards.
+   For an API-only app run `bin/rename my_app --api` instead. It sets the app up the way `rails new my_app --api` does:
+   `config.api_only = true`, `ApplicationController < ActionController::API`, no Action Text, no frontend
+   (Importmap, Propshaft, Turbo, Stimulus, views, assets, PWA, error pages) and a commented-out CORS setup with `rack-cors`.
 3. `bin/rails credentials:edit` — creates `config/master.key` and `config/credentials.yml.enc` with `secret_key_base`.
    Needed for production only: development and test work without credentials.
 4. `bin/setup` — creates the databases and starts the server.
